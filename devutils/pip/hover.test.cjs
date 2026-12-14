@@ -1,6 +1,8 @@
 // Run with Node and Playwright's headed Chromium from the Helium repo root.
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
@@ -24,12 +26,23 @@ const player = `<style>body {margin:0} video {width:480px;height:270px}
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + server.address().port;
+  const bundled = process.env.HELIUM_BUNDLED === '1';
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'helium-pip-'));
+  const preferences = path.join(profile, 'Default', 'Preferences');
+  const bounds = {x: 105, y: 145, width: 480, height: 270};
   let browser;
   try {
-    browser = await chromium.launchPersistentContext('', {
+    if (bundled) {
+      // Seed just the profile under test. Chromium's default placement and
+      // size should differ from this off-center rectangle.
+      await fs.mkdir(path.dirname(preferences));
+      await fs.writeFile(preferences, JSON.stringify({helium: {video_pip_bounds: bounds}}));
+    }
+    browser = await chromium.launchPersistentContext(profile, {
       headless: false,
       executablePath: process.env.HELIUM_BINARY,
-      args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
+      ignoreDefaultArgs: ['--disable-extensions', '--disable-component-extensions-with-background-pages'],
+      args: bundled ? [] : ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
     });
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
@@ -57,8 +70,19 @@ const player = `<style>body {margin:0} video {width:480px;height:270px}
       const control = frame.locator('[popover]:popover-open');
       await overlay.hover();
       await control.waitFor();
+      if (bundled) {
+        await frame.locator('video').evaluate(video => {
+          video.addEventListener('enterpictureinpicture', event => {
+            window.testPipWindow = event.pictureInPictureWindow;
+          }, {once: true});
+        });
+      }
       await control.click();
       await frame.waitForFunction(() => !!document.pictureInPictureElement);
+      if (bundled) {
+        await frame.waitForFunction(({width, height}) =>
+            window.testPipWindow?.width === width && window.testPipWindow.height === height, bounds);
+      }
       assert.equal(await control.count(), 0);
       await page.mouse.move(700, 500);
       await frame.evaluate(() => document.exitPictureInPicture());
@@ -78,8 +102,16 @@ const player = `<style>body {margin:0} video {width:480px;height:270px}
       console.log('PASS', route, 'custom overlay, PiP entry, disabled player, small preview');
     }
     assert.deepEqual(errors, []);
+    if (bundled) {
+      await browser.close();
+      browser = null;
+      const prefs = JSON.parse(await fs.readFile(preferences, 'utf8'));
+      assert.deepEqual(prefs.helium.video_pip_bounds, bounds);
+      console.log('PASS bundled PiP window placement');
+    }
   } finally {
     await browser?.close();
     server.close();
+    await fs.rm(profile, {recursive: true, force: true});
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

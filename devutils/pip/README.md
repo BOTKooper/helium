@@ -41,3 +41,32 @@ tab with a same-aspect video. Repeat after a browser restart. Try a portrait
 video and disconnect the original display to check that the window stays
 visible. Changing the placement in a private window should leave the regular
 profile's rectangle unchanged.
+
+## Apple Silicon build
+
+With Xcode and Metal selected, Homebrew, uv, and zstd available, run this
+from the repository root. The script uses committed sources, the pinned
+Helium macOS packaging tools, and three local jobs by default. Change
+`HELIUM_JOBS` to adjust the job count. The first build can take hours.
+
+```sh
+taskpolicy -b nice -n 15 devutils/pip/build-mac.sh
+```
+
+The build directory defaults to `~/.cache/helium-pip-mac`. Set
+`HELIUM_MAC_WORK` to an empty directory for a different source revision.
+After an interrupted compile, rerun the same command to reuse completed
+objects. The script ad hoc signs the app and leaves it in the build tree.
+
+To test the bundled component and saved bounds with Playwright, then
+open the app with its own local profile, run the following commands.
+
+```sh
+work="${HELIUM_MAC_WORK:-$HOME/.cache/helium-pip-mac}"
+binary="$work/build/src/out/Default/Helium.app/Contents/MacOS/Helium"
+HELIUM_BINARY="$binary" HELIUM_BUNDLED=1 node devutils/pip/hover.test.cjs
+"$binary" --user-data-dir="$work/test-profile" --use-mock-keychain
+```
+
+Keep using the separate profile when launching the development build.
+Opening the app directly can select the same profile as the installed browser.
