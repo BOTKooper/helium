@@ -20,3 +20,24 @@ From the repository root, with Node and Playwright installed, run
 path to use a local Helium build. Otherwise the test uses Playwright Chromium.
 The test uses a temporary browser profile and a loopback server with a canvas
 video stream. It requires a graphical display.
+
+## Native window placement
+
+Remembering position and size requires a rebuilt browser. The video overlay
+saves its screen bounds on hide or close to the local profile preference
+`helium.video_pip_bounds`. Private windows skip reads and writes. The next
+video uses the saved rectangle within the current display and size constraints,
+adjusting for the video aspect ratio. Document PiP windows are unaffected.
+
+With Chromium's unit_tests binary built, run the focused integration tests
+from the Chromium source tree.
+
+```sh
+out/Default/unit_tests --gtest_filter='VideoOverlayWindowViewsTest.*'
+```
+
+For a manual check, move and resize the pop-out, close it, then use a different
+tab with a same-aspect video. Repeat after a browser restart. Try a portrait
+video and disconnect the original display to check that the window stays
+visible. Changing the placement in a private window should leave the regular
+profile's rectangle unchanged.
