@@ -5,7 +5,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 _root_dir=${HELIUM_MAC_WORK:-"$HOME/.cache/helium-pip-mac"}
 platform=ff17952636a4793b42732fd81344867dd912bc52
-jobs=${HELIUM_JOBS:-3}
+jobs=${HELIUM_JOBS:-12}
 [[ $(uname -sm) == 'Darwin arm64' && $jobs =~ ^[1-9][0-9]*$ ]] || exit 2
 xcodebuild -checkFirstLaunchStatus
 xcrun --find metal >/dev/null

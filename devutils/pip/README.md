@@ -46,11 +46,11 @@ profile's rectangle unchanged.
 
 With Xcode and Metal selected, Homebrew, uv, and zstd available, run this
 from the repository root. The script uses committed sources, the pinned
-Helium macOS packaging tools, and three local jobs by default. Change
+Helium macOS packaging tools, and twelve local jobs by default. Change
 `HELIUM_JOBS` to adjust the job count. The first build can take hours.
 
 ```sh
-taskpolicy -b nice -n 15 devutils/pip/build-mac.sh
+devutils/pip/build-mac.sh
 ```
 
 The build directory defaults to `~/.cache/helium-pip-mac`. Set
