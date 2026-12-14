@@ -70,3 +70,7 @@ HELIUM_BINARY="$binary" HELIUM_BUNDLED=1 node devutils/pip/hover.test.cjs
 
 Keep using the separate profile when launching the development build.
 Opening the app directly can select the same profile as the installed browser.
+
+For regular use, double-click `Helium PiP.command` in this directory.
+It runs the local build with its own profile in
+`~/Library/Application Support/Helium PiP` and uses the normal macOS keychain.
