@@ -34,6 +34,7 @@
   let video;
   let timeout;
   let frame;
+  let pointer;
   function hide() {
     cancelAnimationFrame(frame);
     clearTimeout(timeout);
@@ -43,7 +44,7 @@
 
   function eligible(candidate) {
     return candidate instanceof HTMLVideoElement && candidate.isConnected &&
-        candidate.videoWidth && !candidate.disablePictureInPicture &&
+        candidate.videoWidth &&
         !document.pictureInPictureElement &&
         candidate.checkVisibility({opacityProperty: true, visibilityProperty: true});
   }
@@ -88,39 +89,75 @@
 
     video = target;
     host.style.setProperty('left', (right - 52) + 'px', 'important');
-    host.style.setProperty('top', (top + 12) + 'px', 'important');
+    const height = Math.min(innerHeight, rect.bottom) - top;
+    host.style.setProperty('top', (top + Math.min(height / 4, 90)) + 'px', 'important');
     if (!host.isConnected) document.documentElement.append(host);
     if (!host.matches(':popover-open')) host.showPopover();
     clearTimeout(timeout);
     timeout = setTimeout(hide, 2500);
   }
 
-  document.addEventListener('pointermove', event => {
+  function refresh() {
+    if (!pointer) return;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => update(pointer.x, pointer.y));
+  }
+
+  function track(event) {
     if (!event.isTrusted || event.pointerType === 'touch') return;
     cancelAnimationFrame(frame);
     if (event.target === host) {
+      pointer = null;
       clearTimeout(timeout);
       return;
     }
+    pointer = {x: event.clientX, y: event.clientY};
     if (!videos.length &&
         !event.composedPath().some(node => node instanceof ShadowRoot)) {
       if (video) hide();
       return;
     }
-    const {clientX, clientY} = event;
-    frame = requestAnimationFrame(() => update(clientX, clientY));
-  }, true);
-  document.addEventListener('pointerleave', hide);
-  document.addEventListener('scroll', hide, true);
-  document.addEventListener('fullscreenchange', hide);
-  document.addEventListener('visibilitychange', hide);
-  window.addEventListener('resize', hide);
+    refresh();
+  }
+
+  function reset() {
+    pointer = null;
+    hide();
+  }
+
+  // Scroll and lazy loading can put a different video under a stationary mouse.
+  window.addEventListener('pointermove', track, true);
+  window.addEventListener('enterpictureinpicture', reset, true);
+  for (const event of ['loadeddata', 'playing', 'resize']) {
+    window.addEventListener(event, e => {
+      if (e.target instanceof HTMLVideoElement) refresh();
+    }, true);
+  }
+  document.addEventListener('pointerleave', reset);
+  document.addEventListener('scroll', () => pointer ? refresh() : hide(), true);
+  document.addEventListener('fullscreenchange', reset);
+  document.addEventListener('visibilitychange', reset);
+  window.addEventListener('resize', reset);
+
   button.addEventListener('click', event => {
     event.stopPropagation();
-    if (event.isTrusted && eligible(video)) {
-      // The player can change state or lose permission between hover and click.
-      video.requestPictureInPicture().catch(() => {});
+    const target = video;
+    reset();
+    if (!event.isTrusted || !eligible(target)) return;
+
+    // X and some other players suppress the native control. Only remove
+    // this hint on an explicit click. Restoring it during PiP exits PiP.
+    const disabled = target.getAttribute('disablepictureinpicture');
+    function restore() {
+      target.removeEventListener('leavepictureinpicture', restore);
+      if (disabled !== null && !target.disablePictureInPicture) {
+        target.setAttribute('disablepictureinpicture', disabled);
+      }
     }
-    hide();
+    if (disabled !== null) {
+      target.disablePictureInPicture = false;
+      target.addEventListener('leavepictureinpicture', restore, {once: true});
+    }
+    target.requestPictureInPicture().catch(restore);
   });
 })();

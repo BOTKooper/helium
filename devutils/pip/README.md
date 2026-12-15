@@ -6,12 +6,14 @@ Helium installation, open `helium://extensions`, enable developer mode, choose
 from this checkout. Reload the player tab. Remove the extension from the same
 page when finished.
 
-Hover over a video with a loaded frame. Clicking the top-right button requests
+Hover over a playing video. Clicking the button on its right edge requests
 the browser's standard video Picture-in-Picture window. The script runs in
 HTTP and HTTPS documents and matching embedded frames. It has no background
-worker, storage, or network requests. Players that disable PiP, browser policy
-restrictions, closed shadow roots, and previews smaller than 160 by 90 visible
-CSS pixels can prevent the button from appearing.
+worker, storage, or network requests. When a player sets the
+`disablepictureinpicture` attribute, a click temporarily removes it. The script
+restores the attribute on PiP exit or a rejected request. Browser permissions,
+closed shadow roots, and previews smaller than 160 by 90 visible CSS pixels
+can still prevent the button from appearing.
 
 ## Automated browser check
 

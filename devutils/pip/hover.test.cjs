@@ -89,8 +89,14 @@ const player = `<style>body {margin:0} video {width:480px;height:270px}
       const video = frame.locator('video');
       await video.evaluate(el => el.disablePictureInPicture = true);
       await overlay.hover();
+      await control.waitFor();
+      assert.equal(await video.evaluate(el => el.disablePictureInPicture), true);
+      await control.click();
+      await frame.waitForFunction(() => !!document.pictureInPictureElement);
+      await page.mouse.move(700, 500);
+      await frame.evaluate(() => document.exitPictureInPicture());
       await frame.evaluate(afterPaint);
-      assert.equal(await control.count(), 0);
+      assert.equal(await video.evaluate(el => el.disablePictureInPicture), true);
       await video.evaluate(el => {
         el.disablePictureInPicture = false;
         el.style.cssText = 'width:100px;height:60px';
