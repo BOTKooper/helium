@@ -1,0 +1,320 @@
+--- a/chrome/common/pref_names.h
++++ b/chrome/common/pref_names.h
+@@ -1431,6 +1431,9 @@
+ inline constexpr char kBrowserWindowPlacementPopup[] =
+     "browser.window_placement_popup";
+ 
++// Last visible video Picture-in-Picture bounds in screen DIPs.
++inline constexpr char kHeliumVideoPipBounds[] = "helium.video_pip_bounds";
++
+ // A collection of position, size, and other data relating to the task
+ // manager window to restore on startup.
+ inline constexpr char kTaskManagerWindowPlacement[] =
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2156,6 +2156,7 @@
+   geic::prefs::RegisterProfilePrefs(registry);
+   glic::prefs::RegisterProfilePrefs(registry);
+   glic::contextual_cueing::prefs::RegisterProfilePrefs(registry);
++  registry->RegisterDictionaryPref(prefs::kHeliumVideoPipBounds);
+   permissions::PermissionHatsTriggerHelper::RegisterProfilePrefs(registry);
+   history_clusters::prefs::RegisterProfilePrefs(registry);
+   HostContentSettingsMap::RegisterProfilePrefs(registry);
+--- a/chrome/browser/ui/views/overlay/BUILD.gn
++++ b/chrome/browser/ui/views/overlay/BUILD.gn
+@@ -81,7 +81,9 @@
+     "//chrome/browser/ui/global_media_controls",
+     "//chrome/browser/ui/views:layout_provider",
+     "//chrome/browser/ui/views/picture_in_picture",
++    "//chrome/common:constants",
+     "//components/live_caption:constants",
++    "//components/prefs",
+   ]
+ 
+   if (is_mac) {
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -286,6 +286,8 @@
+ 
+   // Return the work area for the nearest display the widget is on.
+   gfx::Rect GetWorkAreaForWindow() const;
++  gfx::Rect ReadVideoPipBounds() const;
++  void SaveVideoPipBounds();
+ 
+   // Determine the intended bounds of |this|. This should be called when there
+   // is reason for the bounds to change, such as switching primary displays or
+@@ -422,6 +424,8 @@
+   // sizing and placement. This is different from checking whether the window
+   // components has been initialized.
+   bool has_been_shown_ = false;
++  // Bounds after showing the window or resizing it for a new video.
++  gfx::Rect automatic_bounds_;
+ 
+   // The upper and lower bounds of |current_size_|. These are determined by the
+   // size of the primary display work area when Picture-in-Picture is initiated.
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -17,6 +17,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "base/values.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/media/media_engagement_service.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_occlusion_tracker.h"
+@@ -44,8 +45,10 @@
+ #include "chrome/browser/ui/views/overlay/toggle_microphone_button.h"
+ #include "chrome/browser/ui/views/overlay/toggle_mute_button.h"
+ #include "chrome/browser/ui/views/picture_in_picture/picture_in_picture_tucker.h"
++#include "chrome/common/pref_names.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/global_media_controls/public/format_duration.h"
++#include "components/prefs/pref_service.h"
+ #include "components/vector_icons/vector_icons.h"
+ #include "content/public/browser/immersive_playback_options.h"
+ #include "content/public/browser/media_session.h"
+@@ -458,17 +461,66 @@
+ 
+ gfx::Size& VideoOverlayWindowViews::GetNaturalSize() {
+   return natural_size_;
++}
++
++gfx::Rect VideoOverlayWindowViews::ReadVideoPipBounds() const {
++  auto* profile = Profile::FromBrowserContext(
++      GetController()->GetWebContents()->GetBrowserContext());
++  if (profile->IsOffTheRecord()) {
++    return {};
++  }
++
++  const auto& saved = profile->GetPrefs()->GetDict(prefs::kHeliumVideoPipBounds);
++  const auto x = saved.FindInt("x");
++  const auto y = saved.FindInt("y");
++  const auto width = saved.FindInt("width");
++  const auto height = saved.FindInt("height");
++  if (!x || !y || !width || !height || *width <= 0 || *height <= 0) {
++    return {};
++  }
++  return gfx::Rect(*x, *y, *width, *height);
++}
++
++void VideoOverlayWindowViews::SaveVideoPipBounds() {
++  if (!has_been_shown_ || !IsVisible() || IsMinimized() || is_tucking_forced_) {
++    return;
++  }
++  auto* profile = Profile::FromBrowserContext(
++      GetController()->GetWebContents()->GetBrowserContext());
++  const gfx::Rect bounds = GetBounds();
++  if (profile->IsOffTheRecord() || bounds.IsEmpty() ||
++      bounds == automatic_bounds_) {
++    return;
++  }
++
++  profile->GetPrefs()->SetDict(prefs::kHeliumVideoPipBounds,
++                               base::DictValue()
++                                   .Set("x", bounds.x())
++                                   .Set("y", bounds.y())
++                                   .Set("width", bounds.width())
++                                   .Set("height", bounds.height()));
+ }
+ 
+ gfx::Rect VideoOverlayWindowViews::CalculateAndUpdateWindowBounds() {
++  // A hidden window can reopen after another tab changed the saved bounds.
++  const gfx::Rect saved =
++      has_been_shown_ && IsVisible() ? gfx::Rect() : ReadVideoPipBounds();
+   gfx::Rect work_area = GetWorkAreaForWindow();
++  if (!saved.IsEmpty()) {
++    const auto monitor = display::Screen::Get()->GetDisplayMatching(saved);
++    if (monitor.work_area().Intersects(saved)) {
++      work_area = monitor.work_area();
++    }
++  }
+ 
+   UpdateMaxSize(work_area);
+ 
+   const gfx::Rect bounds = GetBounds();
+ 
+   gfx::Size window_size = bounds.size();
+-  if (!has_been_shown_) {
++  if (!saved.IsEmpty()) {
++    window_size = saved.size();
++  } else if (!has_been_shown_) {
+     window_size = gfx::Size(work_area.width() / 5, work_area.height() / 5);
+   }
+ 
+@@ -504,9 +556,32 @@
+     gfx::Rect window_rect(bounds.origin(), window_size);
+     gfx::SizeRectToAspectRatio(resize_edge, aspect_ratio, GetMinimumSize(),
+                                max_size_, &window_rect);
+-    window_size = window_rect.size();
++    // A user resize can round either dimension to whole DIPs. Avoid a
++    // one-pixel shift when reopening with the same aspect ratio.
++    if (saved.IsEmpty() ||
++        (base::ClampRound(window_size.width() / aspect_ratio) !=
++             window_size.height() &&
++         base::ClampRound(window_size.height() * aspect_ratio) !=
++             window_size.width())) {
++      window_size = window_rect.size();
++    }
+ 
+     UpdateLayerBoundsWithLetterboxing(window_size);
++  }
++
++  // Keep the nearest edges anchored on reopen and during playback.
++  const gfx::Rect& anchor = saved.IsEmpty() ? bounds : saved;
++  if ((!saved.IsEmpty() || (has_been_shown_ && IsVisible())) &&
++      !anchor.IsEmpty() && !work_area.IsEmpty()) {
++    gfx::Rect restored(anchor.origin(), window_size);
++    if (anchor.CenterPoint().x() > work_area.CenterPoint().x()) {
++      restored.set_x(anchor.right() - restored.width());
++    }
++    if (anchor.CenterPoint().y() > work_area.CenterPoint().y()) {
++      restored.set_y(anchor.bottom() - restored.height());
++    }
++    restored.AdjustToFit(work_area);
++    return restored;
+   }
+ 
+   // Use the previous window origin location, if exists.
+@@ -1721,6 +1796,7 @@
+ }
+ 
+ void VideoOverlayWindowViews::Close() {
++  SaveVideoPipBounds();
+   views::Widget::Close();
+   MaybeUnregisterFrameSinkHierarchy();
+   if (fade_animator_) {
+@@ -1790,6 +1866,7 @@
+ 
+   // If this is not the first time the window is shown, this will be a no-op.
+   has_been_shown_ = true;
++  automatic_bounds_ = GetBounds();
+ 
+   // If we're still tucked from a previous session and it's no longer necessary,
+   // then untuck now.
+@@ -1802,6 +1879,7 @@
+ }
+ 
+ void VideoOverlayWindowViews::Hide() {
++  SaveVideoPipBounds();
+   // If there is an existing overlay view, remove it now.
+   RemoveOverlayViewIfExists();
+   views::Widget::Hide();
+@@ -1831,12 +1909,15 @@
+   // TODO(crbug.com/576771786): CHECK-exclusion: Convert to a CHECK once we are
+   // confident it won't be triggered.
+   DCHECK(!natural_size.IsEmpty());
++  // Save any user adjustment before a video-driven resize changes the bounds.
++  SaveVideoPipBounds();
+   natural_size_ = natural_size;
+   SetAspectRatio(gfx::SizeF(natural_size_));
+ 
+   // Update the views::Widget bounds to adhere to sizing spec. This will also
+   // update the layout of the controls.
+   SetBounds(CalculateAndUpdateWindowBounds());
++  automatic_bounds_ = GetBounds();
+   if (is_tucking_forced_) {
+     tucker_->Tuck();
+   }
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views_unittest.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views_unittest.cc
+@@ -466,6 +466,100 @@
+ 
+   SetDisplayWorkArea({0, 0, 0, 0});
+   EXPECT_EQ(gfx::Size(800, 800), overlay_window().GetMaximumSize());
++}
++
++TEST_F(VideoOverlayWindowViewsTest, RestoresVideoBoundsInNewWindow) {
++  overlay_window().UpdateNaturalSize({600, 400});
++  overlay_window().ShowInactive();
++  const gfx::Rect placement(100, 120, 450, 300);
++  overlay_window().SetBounds(placement);
++  overlay_window().Hide();
++
++  InitOverlayWindowWithProfile(&profile());
++  overlay_window().UpdateNaturalSize({900, 600});
++  EXPECT_EQ(placement, overlay_window().GetBounds());
++}
++
++TEST_F(VideoOverlayWindowViewsTest, ReopenKeepsNearestEdges) {
++  overlay_window().UpdateNaturalSize({600, 400});
++  overlay_window().ShowInactive();
++  const gfx::Rect placement(540, 690, 450, 300);
++  overlay_window().SetBounds(placement);
++  overlay_window().Hide();
++
++  overlay_window().UpdateNaturalSize({400, 400});
++  const auto square = overlay_window().GetBounds();
++  EXPECT_EQ(square.width(), square.height());
++  EXPECT_EQ(placement.bottom_right(), square.bottom_right());
++
++  // Merely opening the square video should not replace the user's placement.
++  overlay_window().ShowInactive();
++  overlay_window().Hide();
++  InitOverlayWindowWithProfile(&profile());
++  overlay_window().UpdateNaturalSize({600, 400});
++  EXPECT_EQ(placement, overlay_window().GetBounds());
++}
++
++TEST_F(VideoOverlayWindowViewsTest, PlaybackResizeKeepsUserPlacement) {
++  overlay_window().UpdateNaturalSize({600, 400});
++  overlay_window().ShowInactive();
++  const gfx::Rect placement(540, 690, 450, 300);
++  overlay_window().SetBounds(placement);
++
++  overlay_window().UpdateNaturalSize({400, 400});
++  EXPECT_EQ(placement.bottom_right(), overlay_window().GetBounds().bottom_right());
++  overlay_window().Hide();
++
++  InitOverlayWindowWithProfile(&profile());
++  overlay_window().UpdateNaturalSize({600, 400});
++  EXPECT_EQ(placement, overlay_window().GetBounds());
++}
++
++TEST_F(VideoOverlayWindowViewsTest, PreservesRoundedVideoBounds) {
++  overlay_window().UpdateNaturalSize({1920, 1080});
++  overlay_window().ShowInactive();
++  const gfx::Rect placement(100, 120, 499, 281);
++  overlay_window().SetBounds(placement);
++  overlay_window().Hide();
++
++  InitOverlayWindowWithProfile(&profile());
++  overlay_window().UpdateNaturalSize({1280, 720});
++  EXPECT_EQ(placement, overlay_window().GetBounds());
++}
++
++TEST_F(VideoOverlayWindowViewsTest, PrivateWindowDoesNotChangeVideoBounds) {
++  overlay_window().UpdateNaturalSize({600, 400});
++  overlay_window().ShowInactive();
++  const gfx::Rect placement(100, 120, 450, 300);
++  overlay_window().SetBounds(placement);
++  overlay_window().Hide();
++
++  InitOverlayWindowWithProfile(
++      profile().GetPrimaryOTRProfile(/*create_if_needed=*/true));
++  overlay_window().UpdateNaturalSize({600, 400});
++  EXPECT_NE(placement, overlay_window().GetBounds());
++  overlay_window().ShowInactive();
++  overlay_window().SetBounds({200, 200, 600, 400});
++  overlay_window().Hide();
++
++  InitOverlayWindowWithProfile(&profile());
++  overlay_window().UpdateNaturalSize({600, 400});
++  EXPECT_EQ(placement, overlay_window().GetBounds());
++}
++
++TEST_F(VideoOverlayWindowViewsTest, FitsRestoredBoundsToSmallerWorkArea) {
++  overlay_window().UpdateNaturalSize({600, 400});
++  overlay_window().ShowInactive();
++  overlay_window().SetBounds({500, 600, 450, 300});
++  overlay_window().Hide();
++
++  const gfx::Rect work_area(0, 0, 600, 500);
++  SetDisplayWorkArea(work_area);
++  InitOverlayWindowWithProfile(&profile());
++  overlay_window().UpdateNaturalSize({400, 400});
++  const auto restored = overlay_window().GetBounds();
++  EXPECT_TRUE(work_area.Contains(restored));
++  EXPECT_EQ(restored.width(), restored.height());
+ }
+ 
+ TEST_F(VideoOverlayWindowViewsTest, UpdateNaturalSizeDoesNotMoveWindow) {
